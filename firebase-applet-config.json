@@ -3,6 +3,7 @@
   "appId": "1:493270571321:web:244b41514e5063dbf0b0e8",
   "apiKey": "AIzaSyCm5ItKSYlvGSDpJ-AIv35wR442DegfZQg",
   "authDomain": "master-galaxy-d3x0l.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-manageme-be7476c1-8c26-4487-8e24-d7dc081dfdca",
   "storageBucket": "master-galaxy-d3x0l.firebasestorage.app",
   "messagingSenderId": "493270571321",
   "measurementId": "",

@@ -1,14 +1,20 @@
 import { createSeedState } from '../data/seedData';
 import type { LifeStatsState } from '../types/app';
 
-const STORAGE_KEY = 'chivit_life_finance_state_v1';
+const GUEST_STORAGE_KEY = 'chivit_life_finance_state_v1';
+const USER_KEY_PREFIX = 'chivit_life_finance_state_u_';
+const NOTIF_PREF_KEY = 'chivit_browser_notif_enabled_v1';
 
-export function loadAppState(): LifeStatsState {
+function resolveKey(userUid?: string | null): string {
+  return userUid ? `${USER_KEY_PREFIX}${userUid}` : GUEST_STORAGE_KEY;
+}
+
+export function loadAppState(userUid?: string | null): LifeStatsState {
   if (typeof window === 'undefined') {
     return createSeedState();
   }
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(resolveKey(userUid));
     if (!raw) {
       return createSeedState();
     }
@@ -46,19 +52,37 @@ export function loadAppState(): LifeStatsState {
   }
 }
 
-export function saveAppState(state: LifeStatsState): void {
+export function saveAppState(state: LifeStatsState, userUid?: string | null): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(resolveKey(userUid), JSON.stringify(state));
   } catch {
     // Ignore storage quota errors silently
   }
 }
 
-export function clearAppState(): void {
+export function clearAppState(userUid?: string | null): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(resolveKey(userUid));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadBrowserNotifPref(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(NOTIF_PREF_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveBrowserNotifPref(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(NOTIF_PREF_KEY, enabled ? 'true' : 'false');
   } catch {
     // Ignore storage errors
   }

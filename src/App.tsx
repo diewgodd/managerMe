@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { AlertsDrawer } from './components/AlertsDrawer';
 import { AnalyticsView } from './components/AnalyticsView';
 import { AssistantView, type ChatEntry } from './components/AssistantView';
@@ -26,12 +26,18 @@ import type {
   TransactionType,
 } from './types/app';
 import { getMissionAlerts, getYearProgress, toISODate } from './utils/lifeStats';
-import { clearAppState, loadAppState, saveAppState } from './utils/storage';
+import {
+  clearAppState,
+  loadAppState,
+  loadBrowserNotifPref,
+  saveAppState,
+  saveBrowserNotifPref,
+} from './utils/storage';
 
 interface ToastState {
   id: number;
   message: string;
-  tone: 'success' | 'info';
+  tone: 'success' | 'info' | 'error';
 }
 
 function createId(prefix: string): string {
@@ -57,24 +63,73 @@ export default function App() {
   const [txDefaultDate, setTxDefaultDate] = useState<string | undefined>(undefined);
   const [txDefaultType, setTxDefaultType] = useState<TransactionType>('expense');
 
-  // Toast feedback
+  // Toast & Auth feedback
   const [toast, setToast] = useState<ToastState | null>(null);
   const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatEntry[]>([]);
+  const [resetCloudToo, setResetCloudToo] = useState(true);
+  const [browserNotifEnabled, setBrowserNotifEnabled] = useState<boolean>(() =>
+    loadBrowserNotifPref(),
+  );
+  const [browserNotifDenied, setBrowserNotifDenied] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return false;
+    return window.Notification.permission === 'denied';
+  });
+
   const budgetDebounceRef = useRef<number | null>(null);
+  const notifiedMissionIdsRef = useRef<Set<string>>(new Set());
+  const storageUidRef = useRef<string | null>(null);
 
-  const showToast = useCallback((message: string, tone: 'success' | 'info' = 'success') => {
-    setToast({ id: Date.now(), message, tone });
-  }, []);
+  const browserNotifSupported =
+    typeof window !== 'undefined' && 'Notification' in window;
 
-  // Load workspace from Cloud SQL when signed in via Google Auth
+  const showToast = useCallback(
+    (message: string, tone: 'success' | 'info' | 'error' = 'success') => {
+      setToast({ id: Date.now(), message, tone });
+    },
+    [],
+  );
+
+  const syncToCloud = useCallback(
+    async (input: string, init: RequestInit, errorMessage: string): Promise<boolean> => {
+      try {
+        const res = await authFetch(input, init);
+        if (!res.ok) {
+          let serverMsg = errorMessage;
+          try {
+            const body = await res.json();
+            if (body?.error && typeof body.error === 'string') serverMsg = body.error;
+          } catch {
+            // Keep default errorMessage
+          }
+          showToast(serverMsg, 'error');
+          return false;
+        }
+        return true;
+      } catch (err) {
+        console.error('Cloud sync error:', err);
+        showToast(errorMessage, 'error');
+        return false;
+      }
+    },
+    [showToast],
+  );
+
+  // Load workspace from account storage when signed in via Google Auth
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
-      if (!user) return;
+      if (!user) {
+        storageUidRef.current = null;
+        return;
+      }
+      storageUidRef.current = user.uid;
       try {
         const res = await authFetch('/api/workspace');
-        if (!res.ok) return;
+        if (!res.ok) {
+          showToast('ไม่สามารถโหลดข้อมูลจากบัญชีได้ในขณะนี้', 'error');
+          return;
+        }
         const data = await res.json();
         const isEmpty =
           (!data.missions || data.missions.length === 0) &&
@@ -82,18 +137,29 @@ export default function App() {
           (!data.savingsGoals || data.savingsGoals.length === 0);
 
         if (isEmpty) {
-          // Seed starter/local records once into Cloud SQL for first-time account
-          const currentLocal = loadAppState();
-          await authFetch('/api/workspace/sync', {
-            method: 'POST',
-            body: JSON.stringify({
-              missions: currentLocal.missions,
-              transactions: currentLocal.transactions,
-              budgetPlan: currentLocal.budgetPlan,
-              savingsGoals: currentLocal.savingsGoals,
-            }),
-          });
-          showToast('ซิงก์ข้อมูลของคุณขึ้นบัญชีเรียบร้อยแล้ว');
+          // Seed starter/local records once into account for first-time sign-in
+          const currentLocal = loadAppState(null);
+          const ok = await syncToCloud(
+            '/api/workspace/sync',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                missions: currentLocal.missions,
+                transactions: currentLocal.transactions,
+                budgetPlan: currentLocal.budgetPlan,
+                savingsGoals: currentLocal.savingsGoals,
+                dismissedAlertIds: currentLocal.dismissedAlertIds,
+              }),
+            },
+            'ซิงก์ข้อมูลเริ่มต้นขึ้นบัญชีไม่สำเร็จ',
+          );
+          if (ok) {
+            setState((prev) => ({
+              ...currentLocal,
+              darkMode: prev.darkMode,
+            }));
+            showToast('ซิงก์ข้อมูลของคุณขึ้นบัญชีเรียบร้อยแล้ว');
+          }
         } else {
           setState((prev) => ({
             ...prev,
@@ -101,6 +167,9 @@ export default function App() {
             transactions: Array.isArray(data.transactions) ? data.transactions : prev.transactions,
             budgetPlan: data.budgetPlan ?? prev.budgetPlan,
             savingsGoals: Array.isArray(data.savingsGoals) ? data.savingsGoals : prev.savingsGoals,
+            dismissedAlertIds: Array.isArray(data.dismissedAlertIds)
+              ? data.dismissedAlertIds
+              : prev.dismissedAlertIds,
           }));
           if (Array.isArray(data.chatMessages)) {
             setChatMessages(data.chatMessages);
@@ -108,21 +177,22 @@ export default function App() {
           showToast('โหลดข้อมูลจากบัญชีของคุณเรียบร้อยแล้ว', 'info');
         }
       } catch (err) {
-        console.error('Failed to sync Cloud SQL workspace:', err);
+        console.error('Failed to sync account workspace:', err);
+        showToast('เชื่อมต่อบัญชีไม่สำเร็จ กำลังแสดงข้อมูลในเครื่องชั่วคราว', 'error');
       }
     });
     return () => unsubscribe();
-  }, [showToast]);
+  }, [showToast, syncToCloud]);
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3200);
+    const timer = window.setTimeout(() => setToast(null), toast.tone === 'error' ? 4800 : 3200);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Persist to localStorage
+  // Persist to account-scoped localStorage
   useEffect(() => {
-    saveAppState(state);
+    saveAppState(state, storageUidRef.current);
   }, [state]);
 
   // Sync Tailwind v4 class-based dark mode on <html>
@@ -146,6 +216,52 @@ export default function App() {
     () => getMissionAlerts(state.missions, now, state.dismissedAlertIds),
     [state.missions, now, state.dismissedAlertIds],
   );
+
+  // Trigger optional browser notifications for due/overdue missions once per session
+  useEffect(() => {
+    if (!browserNotifSupported || !browserNotifEnabled) return;
+    if (window.Notification.permission !== 'granted') return;
+
+    const dueList = [...alerts.overdue, ...alerts.today];
+    for (const mission of dueList) {
+      if (notifiedMissionIdsRef.current.has(mission.id)) continue;
+      notifiedMissionIdsRef.current.add(mission.id);
+      try {
+        new window.Notification(`Chivit: ${mission.title}`, {
+          body: `กำหนด ${mission.date} เวลา ${mission.time} น.`,
+          tag: `chivit-mission-${mission.id}`,
+        });
+      } catch {
+        // Ignore browser notification restrictions inside iframes
+      }
+    }
+  }, [alerts.overdue, alerts.today, browserNotifEnabled, browserNotifSupported]);
+
+  const handleToggleBrowserNotif = async () => {
+    if (!browserNotifSupported) return;
+    if (browserNotifEnabled) {
+      setBrowserNotifEnabled(false);
+      saveBrowserNotifPref(false);
+      showToast('ปิดการแจ้งเตือนผ่านเบราว์เซอร์แล้ว', 'info');
+      return;
+    }
+    try {
+      const perm = await window.Notification.requestPermission();
+      if (perm === 'granted') {
+        setBrowserNotifDenied(false);
+        setBrowserNotifEnabled(true);
+        saveBrowserNotifPref(true);
+        showToast('เปิดการแจ้งเตือนผ่านเบราว์เซอร์เรียบร้อยแล้ว');
+      } else if (perm === 'denied') {
+        setBrowserNotifDenied(true);
+        setBrowserNotifEnabled(false);
+        saveBrowserNotifPref(false);
+        showToast('เบราว์เซอร์ไม่อนุญาตการแจ้งเตือน กรุณาเปิดในตั้งค่าเว็บไซต์', 'info');
+      }
+    } catch {
+      showToast('ไม่สามารถขอสิทธิ์การแจ้งเตือนในเบราว์เซอร์นี้ได้', 'info');
+    }
+  };
 
   // Handlers: Theme
   const handleToggleDarkMode = () => {
@@ -194,12 +310,21 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    const prevUid = authUser?.uid ?? null;
     try {
       await logOut();
+      if (prevUid) {
+        clearAppState(prevUid);
+      }
+      storageUidRef.current = null;
+      notifiedMissionIdsRef.current.clear();
+      const darkMode = state.darkMode;
+      setState({ ...loadAppState(null), darkMode });
       setChatMessages([]);
-      showToast('ออกจากระบบเรียบร้อยแล้ว', 'info');
+      showToast('ออกจากระบบและล้างแคชบัญชีในเครื่องแล้ว', 'info');
     } catch (err) {
       console.error('Sign out failed:', err);
+      showToast('ออกจากระบบไม่สำเร็จ กรุณาลองอีกครั้ง', 'error');
     }
   };
 
@@ -233,10 +358,14 @@ export default function App() {
     }
     if (authUser && saved) {
       const target: Mission = saved;
-      void authFetch(`/api/missions/${encodeURIComponent(target.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(target),
-      }).catch((err) => console.error('Sync mission failed:', err));
+      void syncToCloud(
+        `/api/missions/${encodeURIComponent(target.id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(target),
+        },
+        'บันทึกภารกิจขึ้นบัญชีไม่สำเร็จ',
+      );
     }
   };
 
@@ -255,15 +384,20 @@ export default function App() {
     showToast(becameDone ? 'ทำเครื่องหมายภารกิจเสร็จสิ้นแล้ว' : 'เปลี่ยนสถานะเป็นยังไม่เสร็จแล้ว', 'info');
     if (authUser && updatedMission) {
       const target: Mission = updatedMission;
-      void authFetch(`/api/missions/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(target),
-      }).catch((err) => console.error('Sync mission toggle failed:', err));
+      void syncToCloud(
+        `/api/missions/${encodeURIComponent(id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(target),
+        },
+        'อัปเดตสถานะภารกิจขึ้นบัญชีไม่สำเร็จ',
+      );
     }
   };
 
   const handleToggleReminder = (id: string) => {
     let updatedMission: Mission | null = null;
+    const nextDismissed = state.dismissedAlertIds.filter((item) => item !== id);
     setState((prev) => ({
       ...prev,
       missions: prev.missions.map((m) => {
@@ -271,40 +405,74 @@ export default function App() {
         updatedMission = { ...m, reminderEnabled: !m.reminderEnabled };
         return updatedMission;
       }),
-      dismissedAlertIds: prev.dismissedAlertIds.filter((item) => item !== id),
+      dismissedAlertIds: nextDismissed,
     }));
     showToast('อัปเดตการตั้งค่าแจ้งเตือนแล้ว', 'info');
     if (authUser && updatedMission) {
       const target: Mission = updatedMission;
-      void authFetch(`/api/missions/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(target),
-      }).catch((err) => console.error('Sync reminder toggle failed:', err));
+      void syncToCloud(
+        `/api/missions/${encodeURIComponent(id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(target),
+        },
+        'บันทึกการตั้งค่าแจ้งเตือนขึ้นบัญชีไม่สำเร็จ',
+      );
+      void syncToCloud(
+        '/api/alerts/dismissed',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ ids: nextDismissed }),
+        },
+        'อัปเดตสถานะแจ้งเตือนขึ้นบัญชีไม่สำเร็จ',
+      );
     }
   };
 
   const handleDeleteMission = (id: string) => {
+    const nextDismissed = state.dismissedAlertIds.filter((item) => item !== id);
     setState((prev) => ({
       ...prev,
       missions: prev.missions.filter((m) => m.id !== id),
-      dismissedAlertIds: prev.dismissedAlertIds.filter((item) => item !== id),
+      dismissedAlertIds: nextDismissed,
     }));
     showToast('ลบภารกิจออกจากรายการแล้ว', 'info');
     if (authUser) {
-      void authFetch(`/api/missions/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch((err) =>
-        console.error('Delete mission failed:', err),
+      void syncToCloud(
+        `/api/missions/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+        'ลบภารกิจจากบัญชีไม่สำเร็จ',
+      );
+      void syncToCloud(
+        '/api/alerts/dismissed',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ ids: nextDismissed }),
+        },
+        'อัปเดตสถานะแจ้งเตือนขึ้นบัญชีไม่สำเร็จ',
       );
     }
   };
 
   const handleDismissAlert = (id: string) => {
+    const nextDismissed = state.dismissedAlertIds.includes(id)
+      ? state.dismissedAlertIds
+      : [...state.dismissedAlertIds, id];
     setState((prev) => ({
       ...prev,
-      dismissedAlertIds: prev.dismissedAlertIds.includes(id)
-        ? prev.dismissedAlertIds
-        : [...prev.dismissedAlertIds, id],
+      dismissedAlertIds: nextDismissed,
     }));
     showToast('ซ่อนการแจ้งเตือนนี้แล้ว', 'info');
+    if (authUser) {
+      void syncToCloud(
+        '/api/alerts/dismissed',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ ids: nextDismissed }),
+        },
+        'ซิงก์การซ่อนแจ้งเตือนขึ้นบัญชีไม่สำเร็จ',
+      );
+    }
   };
 
   // Handlers: Transactions
@@ -354,10 +522,14 @@ export default function App() {
     }
     if (authUser && saved) {
       const target: Transaction = saved;
-      void authFetch(`/api/transactions/${encodeURIComponent(target.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(target),
-      }).catch((err) => console.error('Sync tx failed:', err));
+      void syncToCloud(
+        `/api/transactions/${encodeURIComponent(target.id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(target),
+        },
+        'บันทึกรายการการเงินขึ้นบัญชีไม่สำเร็จ',
+      );
     }
   };
 
@@ -368,8 +540,10 @@ export default function App() {
     }));
     showToast('ลบรายการการเงินเรียบร้อยแล้ว', 'info');
     if (authUser) {
-      void authFetch(`/api/transactions/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch((err) =>
-        console.error('Delete tx failed:', err),
+      void syncToCloud(
+        `/api/transactions/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+        'ลบรายการการเงินจากบัญชีไม่สำเร็จ',
       );
     }
   };
@@ -380,10 +554,14 @@ export default function App() {
     if (authUser) {
       if (budgetDebounceRef.current) window.clearTimeout(budgetDebounceRef.current);
       budgetDebounceRef.current = window.setTimeout(() => {
-        void authFetch('/api/budget', {
-          method: 'PUT',
-          body: JSON.stringify(budgetPlan),
-        }).catch((err) => console.error('Sync budget failed:', err));
+        void syncToCloud(
+          '/api/budget',
+          {
+            method: 'PUT',
+            body: JSON.stringify(budgetPlan),
+          },
+          'บันทึกแผนงบประมาณขึ้นบัญชีไม่สำเร็จ',
+        );
       }, 600);
     }
   };
@@ -396,10 +574,14 @@ export default function App() {
     }));
     showToast(`เพิ่มเป้าหมาย "${goal.name}" แล้ว`);
     if (authUser) {
-      void authFetch(`/api/goals/${encodeURIComponent(created.id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(created),
-      }).catch((err) => console.error('Sync goal failed:', err));
+      void syncToCloud(
+        `/api/goals/${encodeURIComponent(created.id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(created),
+        },
+        'บันทึกเป้าหมายการออมขึ้นบัญชีไม่สำเร็จ',
+      );
     }
   };
 
@@ -416,10 +598,14 @@ export default function App() {
     showToast('เติมเงินเข้าเป้าหมายการออมเรียบร้อยแล้ว');
     if (authUser && updatedGoal) {
       const target: SavingsGoal = updatedGoal;
-      void authFetch(`/api/goals/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(target),
-      }).catch((err) => console.error('Sync goal deposit failed:', err));
+      void syncToCloud(
+        `/api/goals/${encodeURIComponent(id)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(target),
+        },
+        'อัปเดตยอดออมขึ้นบัญชีไม่สำเร็จ',
+      );
     }
   };
 
@@ -430,8 +616,10 @@ export default function App() {
     }));
     showToast('ลบเป้าหมายการออมแล้ว', 'info');
     if (authUser) {
-      void authFetch(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch((err) =>
-        console.error('Delete goal failed:', err),
+      void syncToCloud(
+        `/api/goals/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+        'ลบเป้าหมายการออมจากบัญชีไม่สำเร็จ',
       );
     }
   };
@@ -439,21 +627,46 @@ export default function App() {
   const handleClearChat = () => {
     setChatMessages([]);
     if (authUser) {
-      void authFetch('/api/chat/history', { method: 'DELETE' }).catch((err) =>
-        console.error('Clear chat failed:', err),
+      void syncToCloud(
+        '/api/chat/history',
+        { method: 'DELETE' },
+        'ล้างประวัติแชทในบัญชีไม่สำเร็จ',
       );
     }
     showToast('ล้างประวัติการสนทนาแล้ว', 'info');
   };
 
   // Handlers: Reset demo data
-  const handleConfirmReset = () => {
+  const handleConfirmReset = async () => {
     const darkMode = state.darkMode;
-    clearAppState();
+    clearAppState(storageUidRef.current);
     const fresh = createSeedState(new Date());
     setState({ ...fresh, darkMode });
+    setChatMessages([]);
+    notifiedMissionIdsRef.current.clear();
     setConfirmResetOpen(false);
-    showToast('รีเซ็ตกลับเป็นข้อมูลตัวอย่างเรียบร้อยแล้ว', 'info');
+
+    if (authUser && resetCloudToo) {
+      const ok = await syncToCloud(
+        '/api/workspace/reset',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            missions: fresh.missions,
+            transactions: fresh.transactions,
+            budgetPlan: fresh.budgetPlan,
+            savingsGoals: fresh.savingsGoals,
+          }),
+        },
+        'รีเซ็ตข้อมูลในเครื่องแล้ว แต่ไม่สามารถรีเซ็ตในบัญชีออนไลน์ได้',
+      );
+      if (ok) {
+        showToast('รีเซ็ตข้อมูลทั้งในเครื่องและในบัญชีเรียบร้อยแล้ว', 'info');
+      }
+      return;
+    }
+
+    showToast('รีเซ็ตกลับเป็นข้อมูลตัวอย่างในเครื่องเรียบร้อยแล้ว', 'info');
   };
 
   const handleQuickAdd = () => {
@@ -569,6 +782,7 @@ export default function App() {
               missions={state.missions}
               transactions={state.transactions}
               savingsGoals={state.savingsGoals}
+              isSignedIn={Boolean(authUser)}
               onNavigate={setActiveView}
             />
           )}
@@ -593,6 +807,10 @@ export default function App() {
       <AlertsDrawer
         open={alertsOpen}
         alerts={alerts}
+        browserNotifSupported={browserNotifSupported}
+        browserNotifEnabled={browserNotifEnabled}
+        browserNotifDenied={browserNotifDenied}
+        onToggleBrowserNotif={() => void handleToggleBrowserNotif()}
         onClose={() => setAlertsOpen(false)}
         onCompleteMission={handleToggleMission}
         onDismissAlert={handleDismissAlert}
@@ -635,8 +853,21 @@ export default function App() {
               รีเซ็ตกลับเป็นข้อมูลตัวอย่าง?
             </h2>
             <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">
-              ข้อมูลภารกิจและรายรับ-รายจ่ายที่คุณบันทึกไว้จะถูกแทนที่ด้วยชุดข้อมูลตัวอย่างเริ่มต้น
+              ข้อมูลภารกิจ รายรับ-รายจ่าย และเป้าหมายของคุณจะถูกแทนที่ด้วยชุดข้อมูลตัวอย่างเริ่มต้น
             </p>
+            {authUser && (
+              <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={resetCloudToo}
+                  onChange={(e) => setResetCloudToo(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                />
+                <span>
+                  รีเซ็ตข้อมูลในบัญชีออนไลน์ด้วย (รวมถึงล้างประวัติแชทและการซ่อนแจ้งเตือน)
+                </span>
+              </label>
+            )}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
@@ -647,10 +878,10 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={handleConfirmReset}
+                onClick={() => void handleConfirmReset()}
                 className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700"
               >
-                รีเซ็ตข้อมูล
+                {authUser && resetCloudToo ? 'รีเซ็ตทั้งเครื่องและบัญชี' : 'รีเซ็ตเฉพาะในเครื่อง'}
               </button>
             </div>
           </div>
@@ -660,12 +891,18 @@ export default function App() {
       {/* Toast Notification */}
       {toast && (
         <div
-          role="status"
-          aria-live="polite"
-          className="fixed right-4 bottom-4 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs font-medium text-slate-800 shadow-lg dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          role={toast.tone === 'error' ? 'alert' : 'status'}
+          aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
+          className={`fixed right-4 bottom-4 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border px-4 py-3 text-xs font-medium shadow-lg ${
+            toast.tone === 'error'
+              ? 'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-rose-950 dark:text-rose-200'
+              : 'border-slate-200 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100'
+          }`}
         >
           {toast.tone === 'success' ? (
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+          ) : toast.tone === 'error' ? (
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
           ) : (
             <Info className="h-4 w-4 shrink-0 text-indigo-500" />
           )}

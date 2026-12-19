@@ -1,7 +1,7 @@
 import {
   boolean,
-  doublePrecision,
   integer,
+  numeric,
   pgTable,
   serial,
   text,
@@ -14,6 +14,7 @@ export const users = pgTable('users', {
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
   displayName: text('display_name').default('').notNull(),
+  dismissedAlertIdsJson: text('dismissed_alert_ids_json').default('[]').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -49,7 +50,7 @@ export const transactions = pgTable(
     clientId: text('client_id').notNull(),
     type: text('type').notNull(),
     category: text('category').notNull(),
-    amount: doublePrecision('amount').notNull(),
+    amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
     date: text('date').notNull(),
     note: text('note').default('').notNull(),
     paymentMethod: text('payment_method').notNull(),
@@ -64,8 +65,8 @@ export const budgetPlans = pgTable('budget_plans', {
     .references(() => users.id, { onDelete: 'cascade' })
     .notNull()
     .unique(),
-  monthlyIncomeTarget: doublePrecision('monthly_income_target').notNull(),
-  monthlySavingsGoal: doublePrecision('monthly_savings_goal').notNull(),
+  monthlyIncomeTarget: numeric('monthly_income_target', { precision: 14, scale: 2 }).notNull(),
+  monthlySavingsGoal: numeric('monthly_savings_goal', { precision: 14, scale: 2 }).notNull(),
   categoryLimitsJson: text('category_limits_json').notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -79,8 +80,8 @@ export const savingsGoals = pgTable(
       .notNull(),
     clientId: text('client_id').notNull(),
     name: text('name').notNull(),
-    targetAmount: doublePrecision('target_amount').notNull(),
-    currentAmount: doublePrecision('current_amount').notNull(),
+    targetAmount: numeric('target_amount', { precision: 14, scale: 2 }).notNull(),
+    currentAmount: numeric('current_amount', { precision: 14, scale: 2 }).notNull(),
     targetDate: text('target_date').notNull(),
     color: text('color').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -99,3 +100,16 @@ export const chatMessages = pgTable('chat_messages', {
   persona: text('persona').default('life_coach').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const embeddingCache = pgTable(
+  'embedding_cache',
+  {
+    id: serial('id').primaryKey(),
+    ownerKey: text('owner_key').notNull(),
+    contentHash: text('content_hash').notNull(),
+    model: text('model').default('gemini-embedding-2').notNull(),
+    vectorJson: text('vector_json').notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('embedding_cache_owner_hash_idx').on(table.ownerKey, table.contentHash)],
+);

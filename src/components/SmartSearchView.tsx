@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  CalendarCheck,
   FileAudio,
   ImagePlus,
   Loader2,
@@ -8,8 +9,8 @@ import {
   Target,
   Wallet,
   X,
-  CalendarCheck,
 } from 'lucide-react';
+import { auth, authFetch } from '../lib/firebase';
 import type { Mission, NavView, SavingsGoal, Transaction } from '../types/app';
 import { ALL_TRANSACTION_CATEGORIES, MISSION_CATEGORIES } from '../utils/constants';
 import { formatCurrencyTHB, formatThaiDateShort } from '../utils/lifeStats';
@@ -20,7 +21,6 @@ interface SearchResultItem {
   title: string;
   subtitle: string;
   meta: string;
-  score: number;
   matchPercent: number;
 }
 
@@ -28,6 +28,7 @@ interface SmartSearchViewProps {
   missions: Mission[];
   transactions: Transaction[];
   savingsGoals: SavingsGoal[];
+  isSignedIn: boolean;
   onNavigate: (view: NavView) => void;
 }
 
@@ -42,6 +43,7 @@ export function SmartSearchView({
   missions,
   transactions,
   savingsGoals,
+  isSignedIn,
   onNavigate,
 }: SmartSearchViewProps) {
   const [query, setQuery] = useState('');
@@ -53,6 +55,7 @@ export function SmartSearchView({
     kind: 'image' | 'audio';
   } | null>(null);
   const [results, setResults] = useState<SearchResultItem[]>([]);
+  const [searchedCount, setSearchedCount] = useState<number | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -90,7 +93,7 @@ export function SmartSearchView({
   };
 
   const buildSearchableItems = () => {
-    const missionItems = missions.slice(0, 25).map((m) => ({
+    const missionItems = missions.map((m) => ({
       id: m.id,
       kind: 'mission' as const,
       title: m.title,
@@ -99,7 +102,7 @@ export function SmartSearchView({
       text: `ภารกิจ: ${m.title}. รายละเอียด: ${m.description}. หมวดหมู่: ${MISSION_CATEGORIES[m.category].label}. วันที่: ${m.date}`,
     }));
 
-    const txItems = transactions.slice(0, 25).map((tx) => {
+    const txItems = transactions.map((tx) => {
       const catLabel = ALL_TRANSACTION_CATEGORIES[tx.category]?.label ?? tx.category;
       return {
         id: tx.id,
@@ -111,7 +114,7 @@ export function SmartSearchView({
       };
     });
 
-    const goalItems = savingsGoals.slice(0, 10).map((g) => ({
+    const goalItems = savingsGoals.map((g) => ({
       id: g.id,
       kind: 'goal' as const,
       title: g.name,
@@ -134,25 +137,36 @@ export function SmartSearchView({
     setHasSearched(true);
 
     try {
-      const response = await fetch('/api/ai/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: activeQuery,
-          media: mediaFile
-            ? { data: mediaFile.base64, mimeType: mediaFile.mimeType }
-            : undefined,
-          items: buildSearchableItems(),
-        }),
-      });
+      const payload = {
+        query: activeQuery,
+        media: mediaFile
+          ? { data: mediaFile.base64, mimeType: mediaFile.mimeType }
+          : undefined,
+        ...(isSignedIn && auth.currentUser ? {} : { items: buildSearchableItems() }),
+      };
+
+      const response =
+        isSignedIn && auth.currentUser
+          ? await authFetch('/api/ai/search', {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            })
+          : await fetch('/api/ai/search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.error || 'เกิดข้อผิดพลาดในการค้นหา');
       }
       setResults(Array.isArray(data.results) ? data.results : []);
+      setSearchedCount(typeof data.searchedCount === 'number' ? data.searchedCount : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อระบบค้นหาอัจฉริยะได้');
       setResults([]);
+      setSearchedCount(null);
     } finally {
       setLoading(false);
     }
@@ -175,10 +189,10 @@ export function SmartSearchView({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              ค้นหาอัจฉริยะด้วยความหมาย (Smart Search)
+              ค้นหาอัจฉริยะตามความหมาย
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              ค้นหาภารกิจ รายรับ-รายจ่าย และเป้าหมายการเงินได้ทั้งจากข้อความ รูปภาพใบเสร็จ หรือคลิปเสียง โดยจัดอันดับความใกล้เคียงด้วย AI Embedding
+              ค้นหาภารกิจ รายรับ-รายจ่าย และเป้าหมายการเงินทั้งหมดได้ทั้งจากข้อความ รูปภาพใบเสร็จ หรือคลิปเสียง ระบบจะจัดอันดับรายการที่เกี่ยวข้องที่สุดให้ทันที
             </p>
           </div>
           <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600 sm:flex dark:bg-sky-500/15 dark:text-sky-400">
@@ -243,7 +257,7 @@ export function SmartSearchView({
                     {mediaFile.name}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    พร้อมใช้จับคู่ความคล้ายคลึงแบบ Multimodal
+                    พร้อมใช้ค้นหารายการที่เกี่ยวข้องจากไฟล์ที่แนบ
                   </p>
                 </div>
               </div>
@@ -288,14 +302,21 @@ export function SmartSearchView({
 
       {hasSearched && (
         <section className="rounded-2xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-[#111A2E]">
-          <h3 className="mb-4 text-base font-bold text-slate-900 dark:text-white">
-            ผลการค้นหาที่ตรงที่สุด ({results.length} รายการ)
-          </h3>
+          <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              ผลการค้นหาที่ตรงที่สุด ({results.length} รายการ)
+            </h3>
+            {searchedCount !== null && !loading && (
+              <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                ค้นหาจากข้อมูลทั้งหมด {searchedCount} รายการ
+              </p>
+            )}
+          </div>
 
           {loading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500 dark:text-slate-400">
               <Loader2 className="h-5 w-5 animate-spin text-indigo-500" />
-              <span>กำลังวิเคราะห์ความคล้ายคลึงของข้อมูล...</span>
+              <span>กำลังค้นหารายการที่เกี่ยวข้องที่สุด...</span>
             </div>
           ) : results.length === 0 ? (
             <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -337,14 +358,9 @@ export function SmartSearchView({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-3 pl-13 sm:pl-0">
-                      <div className="text-right">
-                        <p className="font-mono text-xs font-bold text-indigo-600 tabular-nums dark:text-indigo-400">
-                          ตรงกัน {item.matchPercent}%
-                        </p>
-                        <p className="font-mono text-[10px] text-slate-400 tabular-nums">
-                          cosine {item.score.toFixed(2)}
-                        </p>
-                      </div>
+                      <p className="text-xs font-bold text-indigo-600 tabular-nums dark:text-indigo-400">
+                        ตรงกัน {item.matchPercent}%
+                      </p>
                       <button
                         type="button"
                         onClick={() => handleJump(item.kind)}

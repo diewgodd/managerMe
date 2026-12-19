@@ -1,4 +1,4 @@
-import { BellOff, CheckCircle2, Clock, X } from 'lucide-react';
+import { Bell, BellOff, CheckCircle2, Clock, X } from 'lucide-react';
 import type { Mission } from '../types/app';
 import { MISSION_CATEGORIES, MISSION_PRIORITIES } from '../utils/constants';
 import { formatThaiDateShort, type MissionAlerts } from '../utils/lifeStats';
@@ -6,6 +6,10 @@ import { formatThaiDateShort, type MissionAlerts } from '../utils/lifeStats';
 interface AlertsDrawerProps {
   open: boolean;
   alerts: MissionAlerts;
+  browserNotifSupported: boolean;
+  browserNotifEnabled: boolean;
+  browserNotifDenied: boolean;
+  onToggleBrowserNotif: () => void;
   onClose: () => void;
   onCompleteMission: (id: string) => void;
   onDismissAlert: (id: string) => void;
@@ -15,6 +19,10 @@ interface AlertsDrawerProps {
 export function AlertsDrawer({
   open,
   alerts,
+  browserNotifSupported,
+  browserNotifEnabled,
+  browserNotifDenied,
+  onToggleBrowserNotif,
   onClose,
   onCompleteMission,
   onDismissAlert,
@@ -112,6 +120,39 @@ export function AlertsDrawer({
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {/* Browser Notification Opt-in */}
+        {browserNotifSupported && (
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-3 dark:border-slate-800 dark:bg-slate-900/40">
+            <div className="flex items-start gap-2.5">
+              <Bell className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <div>
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  แจ้งเตือนผ่านเบราว์เซอร์
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {browserNotifDenied
+                    ? 'เบราว์เซอร์ปิดสิทธิ์การแจ้งเตือนไว้ กรุณาเปิดในตั้งค่าเว็บไซต์'
+                    : browserNotifEnabled
+                    ? 'เปิดอยู่ — จะแจ้งเตือนภารกิจที่เลยกำหนดหรือถึงวันนี้'
+                    : 'รับการแจ้งเตือนนอกหน้าต่างแอปเมื่อถึงเวลาภารกิจ'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={browserNotifDenied}
+              onClick={onToggleBrowserNotif}
+              className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                browserNotifEnabled
+                  ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+              }`}
+            >
+              {browserNotifEnabled ? 'ปิด' : 'เปิด'}
+            </button>
+          </div>
+        )}
 
         <div className="flex-1 space-y-6 overflow-y-auto p-5">
           {alerts.totalActiveAlerts === 0 ? (
