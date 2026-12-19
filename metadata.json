@@ -1,0 +1,6 @@
+{
+  "name": "Chivit — จัดการเวลาชีวิตและการเงิน",
+  "description": "เว็บแอปสำหรับจัดการเวลาชีวิต ดูวันที่และปี แจ้งเตือนภารกิจสำคัญ โหมดมืด บันทึกรายรับ-รายจ่าย วางแผนการเงิน และกราฟสรุปสถิติรายเดือน",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

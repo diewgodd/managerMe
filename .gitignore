@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Build & output
+build/
+dist/
+coverage/
+*.tsbuildinfo
+server.js
+
+# Environment files
+.env*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local & tool artifacts
+.aistudio/
+.playwright-cli/
+.firebase/
+.cache/
+tmp/
+temp/
+*.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
